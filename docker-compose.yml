@@ -1,0 +1,191 @@
+services:
+  # ---------------------------------------------------------------------------
+  # 1. Denodo VDP Simulator (Open-Source PostgreSQL 16 with 3 Virtual Views)
+  # ---------------------------------------------------------------------------
+  denodo-vdp:
+    image: postgres:16-alpine
+    container_name: denodo-vdp
+    environment:
+      POSTGRES_DB: ${DENODO_DB}
+      POSTGRES_USER: ${DENODO_USER}
+      POSTGRES_PASSWORD: ${DENODO_PASSWORD}
+    ports:
+      - "9996:5432"
+    volumes:
+      - ./denodo-vdp/init:/docker-entrypoint-initdb.d:ro
+      - denodo_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DENODO_USER} -d ${DENODO_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    networks:
+      - etl-net
+
+  # ---------------------------------------------------------------------------
+  # 2. Open-Source S3 Object Storage (MinIO) + Bucket Initialization
+  # ---------------------------------------------------------------------------
+  minio:
+    image: minio/minio:latest
+    container_name: minio-s3
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    networks:
+      - etl-net
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: minio-init
+    depends_on:
+      - minio
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      S3_BUCKET: ${S3_BUCKET}
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set local http://minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD}; do
+        echo '[minio-init] Waiting for MinIO...';
+        sleep 2;
+      done;
+      mc mb --ignore-existing local/$${S3_BUCKET};
+      echo '[minio-init] Bucket ready: $${S3_BUCKET}';
+      "
+    networks:
+      - etl-net
+
+  # ---------------------------------------------------------------------------
+  # 3. Dockerized S3 FUSE Mount Container (s3fs-fuse)
+  # ---------------------------------------------------------------------------
+  s3-mount:
+    build: ./s3-mount
+    container_name: s3-mount
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      S3_BUCKET: ${S3_BUCKET}
+      S3_MOUNT_PATH: ${S3_MOUNT_PATH}
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse:/dev/fuse
+    security_opt:
+      - apparmor:unconfined
+    healthcheck:
+      test: ["CMD", "mountpoint", "-q", "/mnt/s3"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    networks:
+      - etl-net
+
+  # ---------------------------------------------------------------------------
+  # 4. Target MySQL Database (analytics_dw)
+  # ---------------------------------------------------------------------------
+  mysql-db:
+    image: mysql:8.4
+    container_name: mysql-db
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    ports:
+      - "3306:3306"
+    volumes:
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$${MYSQL_ROOT_PASSWORD}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - etl-net
+
+  # ---------------------------------------------------------------------------
+  # 5. Python Extractor: Queries 3 Denodo Views -> Writes TSVs to Mounted S3
+  # ---------------------------------------------------------------------------
+  python-extractor:
+    build: ./python-extractor
+    container_name: python-extractor
+    depends_on:
+      denodo-vdp:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      s3-mount:
+        condition: service_healthy
+    environment:
+      DENODO_HOST: ${DENODO_HOST}
+      DENODO_PORT: ${DENODO_PORT}
+      DENODO_DB: ${DENODO_DB}
+      DENODO_SCHEMA: ${DENODO_SCHEMA}
+      DENODO_USER: ${DENODO_USER}
+      DENODO_PASSWORD: ${DENODO_PASSWORD}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      S3_BUCKET: ${S3_BUCKET}
+      S3_SUBDIR: ${S3_SUBDIR}
+      S3_MOUNT_PATH: ${S3_MOUNT_PATH}
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse:/dev/fuse
+    security_opt:
+      - apparmor:unconfined
+    networks:
+      - etl-net
+
+  # ---------------------------------------------------------------------------
+  # 6. Pentaho Data Integration (PDI CE 9.4): Reads S3 TSVs -> Loads MySQL
+  # ---------------------------------------------------------------------------
+  pentaho-pdi:
+    build: ./pentaho-pdi
+    container_name: pentaho-pdi
+    depends_on:
+      python-extractor:
+        condition: service_completed_successfully
+      mysql-db:
+        condition: service_healthy
+    environment:
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      S3_BUCKET: ${S3_BUCKET}
+      S3_SUBDIR: ${S3_SUBDIR}
+      S3_MOUNT_PATH: ${S3_MOUNT_PATH}
+      MYSQL_HOST: ${MYSQL_HOST}
+      MYSQL_PORT: ${MYSQL_PORT}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse:/dev/fuse
+    security_opt:
+      - apparmor:unconfined
+    networks:
+      - etl-net
+
+volumes:
+  denodo_pg_data:
+  minio_data:
+  mysql_data:
+
+networks:
+  etl-net:
+    driver: bridge
