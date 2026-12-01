@@ -169,7 +169,7 @@ class TestEndToEndPipeline(unittest.TestCase):
                 network_name,
                 "--entrypoint",
                 "/bin/sh",
-                "minio/mc:latest",
+                "pgsty/mc:latest",
                 "-c",
                 (
                     f"mc alias set local http://minio:9000 "

@@ -38,7 +38,7 @@ A fully dockerized, 100% open-source end-to-end ETL model project demonstrating:
 | Component | Open-Source Image / Base | Purpose |
 |---|---|---|
 | **Denodo VDP Simulator** | `postgres:16-alpine` | Models Denodo VDP's PostgreSQL-compatible wire protocol (port `9996`) with underlying `crm_source`, `erp_source`, `sales_source` tables and 3 federated views in `denodo_views`. |
-| **S3 Object Storage** | `minio/minio:latest` & `minio/mc:latest` | Open-source S3-compatible object store + bucket initializer. |
+| **S3 Object Storage** | `pgsty/silo:latest` & `pgsty/mc:latest` | Open-source S3-compatible object store + bucket initializer. |
 | **S3 Mount in Docker** | `debian:bookworm-slim` + `s3fs` (`s3fs-fuse`) | Mounts `s3://denodo-exports` at `/mnt/s3` inside Docker containers using FUSE (no host-side S3 mount needed; works identically on macOS, Linux, and Windows WSL2). |
 | **Python Extractor** | `python:3.11-slim-bookworm` + `s3fs` | Queries the 3 Denodo views and writes UTF-8 `.tsv` files into `/mnt/s3/tsv/`. |
 | **Pentaho PDI (Kettle)** | `eclipse-temurin:11-jre-jammy` + `pdi-ce-9.4.0.0-343` + `mysql-connector-j-8.4.0` | Runs headless `kitchen.sh` job (`etl_s3_to_mysql.kjb`) and 3 `.ktr` transformations. |

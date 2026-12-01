@@ -26,7 +26,7 @@ services:
   # 2. Open-Source S3 Object Storage (MinIO) + Bucket Initialization
   # ---------------------------------------------------------------------------
   minio:
-    image: minio/minio:latest
+    image: pgsty/silo:latest
     container_name: minio-s3
     command: server /data --console-address ":9001"
     environment:
@@ -41,7 +41,7 @@ services:
       - etl-net
 
   minio-init:
-    image: minio/mc:latest
+    image: pgsty/mc:latest
     container_name: minio-init
     depends_on:
       - minio
